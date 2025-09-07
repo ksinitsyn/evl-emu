@@ -38,11 +38,13 @@ def test_panel_communication(host, port):
         test_commands = [
             (create_poll_command(), "Poll", "Verify panel communication"),
             (create_status_request(), "Status Request", "Get current system status"), 
-            (IT100Protocol.encode_message("002"), "Labels Request", "Get zone/partition labels"),
             (IT100Protocol.encode_message("055", "0"), "Disable Timestamps", "Turn off timestamp broadcasts"),
             (IT100Protocol.encode_message("056", "0"), "Disable Time/Date Broadcasts", "Turn off time/date broadcasts"),
             (IT100Protocol.encode_message("058", "1"), "Enable Virtual Keypad", "Enable virtual keypad functionality"),
         ]
+        
+        # Separate labels test (requires special handling due to large response)
+        labels_command = (IT100Protocol.encode_message("002"), "Labels Request", "Get zone/partition labels")
         
         for full_cmd, cmd_name, cmd_description in test_commands:
             print(f"\n{'='*60}")
@@ -111,6 +113,90 @@ def test_panel_communication(host, port):
                 print(f"❌ Error reading response: {e}")
             
             time.sleep(0.5)  # Brief pause between commands
+        
+        # Special handling for labels request (large response)
+        print(f"\n{'='*60}")
+        print(f"🔹 Command: {labels_command[1]}")
+        print(f"📝 Description: {labels_command[2]}")
+        print(f"📤 Sending: {repr(labels_command[0].strip())}")
+        
+        sock.send(labels_command[0].encode())
+        print("⏳ Waiting for labels (this may take several seconds)...")
+        
+        # Collect all label responses
+        all_labels = []
+        total_response = ""
+        start_time = time.time()
+        ack_received = False
+        labels_started = False
+        consecutive_timeouts = 0
+        
+        while time.time() - start_time < 15:  # 15 second total timeout
+            try:
+                sock.settimeout(0.5)  # Short timeout for each read
+                response = sock.recv(4096)  # Larger buffer for labels
+                if response:
+                    consecutive_timeouts = 0  # Reset timeout counter
+                    response_str = response.decode('ascii', errors='ignore')
+                    total_response += response_str
+                    
+                    # Process complete messages ending in \r\n
+                    while '\r\n' in total_response:
+                        line, total_response = total_response.split('\r\n', 1)
+                        if not line:
+                            continue
+                            
+                        cmd, data, valid = IT100Protocol.decode_message(line + '\r\n')
+                        
+                        if valid and cmd == "500":  # ACK
+                            ack_received = True
+                            print(f"    ✅ Command acknowledged")
+                        elif valid and cmd == "570":  # Label data
+                            if not labels_started:
+                                labels_started = True
+                                print(f"    📥 Receiving labels...")
+                            if len(data) >= 3:
+                                label_num = data[:3]
+                                label_text = data[3:].strip()
+                                # Remove DSC dual-field separator spaces at positions 14-15
+                                if len(label_text) >= 16 and label_text[14:16] == '  ':
+                                    label_text = label_text[:14] + label_text[16:]
+                                all_labels.append((label_num, label_text))
+                        elif line and labels_started and not line.startswith('570'):
+                            # Non-label response after labels started - we're done
+                            print(f"    ✅ Labels complete (non-570 response: {line[:3]})")
+                            break
+                            
+            except socket.timeout:
+                consecutive_timeouts += 1
+                if labels_started and consecutive_timeouts >= 2:
+                    # We've started receiving labels and had 2 consecutive timeouts
+                    print(f"    ✅ Labels complete (timeout after {len(all_labels)} labels)")
+                    break
+                elif consecutive_timeouts >= 6 and not labels_started:
+                    # Long timeout without any labels
+                    print(f"    ⚠️  No labels received (panel may not support this command)")
+                    break
+                
+        print(f"📥 Retrieved {len(all_labels)} labels:")
+        
+        # Display organized labels
+        zone_labels = [l for l in all_labels if l[0].isdigit() and 1 <= int(l[0]) <= 64]
+        other_labels = [l for l in all_labels if l not in zone_labels]
+        
+        if zone_labels:
+            print(f"\n  🏠 Zone Labels ({len(zone_labels)}):")
+            for label_num, label_text in sorted(zone_labels, key=lambda x: int(x[0])):
+                if not label_text.startswith('Zone '):  # Skip default unnamed zones
+                    print(f"    Zone {int(label_num):2d}: {label_text}")
+                    
+        if other_labels:
+            print(f"\n  🔧 System Labels ({len(other_labels)}):")
+            for label_num, label_text in other_labels:
+                print(f"    #{label_num}: {label_text}")
+        
+        sock.settimeout(5)  # Reset timeout
+        time.sleep(1)  # Pause before next section
         
         # Additional advanced tests
         print(f"\n{'='*60}")

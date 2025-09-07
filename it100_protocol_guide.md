@@ -21,7 +21,7 @@ The IT-100 module is an API that allows third-party applications to communicate 
 | 57600 | 20' (6.0m) |
 | 115200 | 8' (2.4m) |
 
-\*Cable Capacitance 50pF/ft
+*Cable Capacitance 50pF/ft
 
 ### Command Protocol Structure
 
@@ -310,6 +310,26 @@ CCC DDD...DDD CKS CR/LF
 - **2**: Flashing
 
 ## Important Notes
+
+### Response Detection and Timing
+
+**Multi-part Response Handling:**
+- Commands 001 (Status Request) and 002 (Labels Request) generate multiple responses
+- No end-of-transmission indicator exists in the protocol
+- Implement timeout-based detection (recommended: 500-1000ms after last response)
+- Status Request can generate 1-90+ responses depending on system configuration
+
+**Status Request (001) Response Sequence:**
+1. Software Version (908) - always first
+2. Partition Status commands - variable count (0-8)
+3. Trouble LED commands - variable count (0-8) 
+4. LED Status commands - exactly 9 (reliable endpoint indicator)
+5. Zone Status commands - variable count (0-64)
+
+**Labels Request (002) Response:**
+- Multiple Broadcast Labels (570) commands
+- Covers zones (001-064), alarms (065-067), partitions (101-108), command outputs (120-151)
+- Use timeout detection for completion
 
 ### Code Format
 - All codes must be 6 digits
