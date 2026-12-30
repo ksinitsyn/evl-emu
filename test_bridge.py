@@ -9,6 +9,9 @@ import unittest
 from unittest import mock
 
 sys.modules.setdefault("serial", types.ModuleType("serial"))
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+from codes import redact
+
 spec = importlib.util.spec_from_file_location("evl", pathlib.Path(__file__).with_name("evl-emu.py"))
 evl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evl)
@@ -100,6 +103,32 @@ class ClientCommandTests(unittest.TestCase):
         out = from_client("008")[0]
         self.assertEqual(out[1][:3], "615")
         self.assertEqual(len(out[1]), 3 + 64 * 4 + 2 + 2)
+
+
+class LogRedactionTests(unittest.TestCase):
+    def test_messages_carrying_codes_are_masked(self):
+        for message in ("005secret", "0331432100", "0401432100", "0704", "07114321", "2004321"):
+            with self.subTest(message=message):
+                self.assertEqual(redact(message), message[:3] + "***")
+
+    def test_other_messages_are_left_alone(self):
+        self.assertEqual(redact("609009"), "609009")
+
+    def test_no_code_reaches_the_log(self):
+        with self.assertLogs("evl-emu", logging.DEBUG) as logs:
+            from_client("07114321")
+            from_client("0401" "4321")
+            from_client("2004321")
+        self.assertNotIn("4321", "\n".join(logs.output))
+
+
+class SerialPortTests(unittest.TestCase):
+    def test_environment_wins(self):
+        self.assertEqual(evl.serial_port({"EVL_SERIAL_PORT": "/dev/x"}, lambda p: True), "/dev/x")
+
+    def test_named_device_preferred_else_usb_adapter(self):
+        self.assertEqual(evl.serial_port({}, lambda p: True), "/dev/it100")
+        self.assertEqual(evl.serial_port({}, lambda p: False), "/dev/ttyUSB0")
 
 
 if __name__ == "__main__":
